@@ -29,6 +29,7 @@ import guard
 import intake
 import llm
 import prompts
+import routing
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -520,7 +521,9 @@ async def on_text(message: Message, bot: Bot, state: FSMContext):
         history.append({"role": "user", "content": text})
         await bot.send_chat_action(chat_id, "typing")
         try:
-            answer = await llm.ask_checked(http, list(history))
+            reason = routing.needs_reasoning(text)  # рассуждение только для брони и расчётов
+            log.info("рассуждение: %s", "включено (%s)" % reason if reason else "выключено")
+            answer = await llm.ask_checked(http, list(history), reasoning=bool(reason))
         except llm.LLMError as e:
             history.pop()  # не оставляем без ответа вопрос в истории
             log.error("LLM failed: %s", e)

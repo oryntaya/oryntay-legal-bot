@@ -7,6 +7,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import httpx
 
 import compliance
+import prompts
 from prompts import REMINDER, SYSTEM_PROMPT
 
 log = logging.getLogger("llm")
@@ -34,6 +35,12 @@ class LLMError(Exception):
 LOG_REASONING = os.getenv("LOG_REASONING", "1") != "0"
 REASONING_LOG_LIMIT = 2000
 ANSWER_MAX_TOKENS = 3500  # с запасом: размышление идёт перед ответом и не должно его обрезать
+
+# Рассуждение модели включается только для брони и расчётов (решает routing.py)
+REASONING_ON = {"effort": os.getenv("REASONING_EFFORT", "high")}
+REASONING_OFF = {"effort": "none"}
+REASONING_MAX_TOKENS = 6000  # рассуждение и ответ вместе
+PLAIN_MAX_TOKENS = 1500
 
 _THINK = re.compile(r"<размышление>(.*?)</размышление>", re.S | re.I)
 _ANSWER = re.compile(r"<ответ>(.*?)</ответ>", re.S | re.I)
@@ -76,13 +83,16 @@ def _wrap_user_messages(history: List[Dict[str, str]]) -> List[Dict[str, str]]:
 
 
 def build_messages(history: List[Dict[str, str]], system_prompt: Optional[str] = None,
-                   reminder: Optional[str] = None) -> List[Dict[str, str]]:
+                   reminder: Optional[str] = None, reasoning: bool = True) -> List[Dict[str, str]]:
     """Системный промпт + история. В конец последней реплики клиента добавляется напоминание правил.
 
     Напоминание подставляется только при отправке: в историю диалога оно не попадает и не копится.
     """
-    reminder = REMINDER if reminder is None else reminder
-    messages = [{"role": "system", "content": system_prompt or SYSTEM_PROMPT}] + _wrap_user_messages(history)
+    if reminder is None:
+        reminder = REMINDER if reasoning else prompts.REMINDER_PLAIN
+    if system_prompt is None:
+        system_prompt = SYSTEM_PROMPT if reasoning else prompts.build(reasoning=False)
+    messages = [{"role": "system", "content": system_prompt}] + _wrap_user_messages(history)
     if reminder and messages[-1]["role"] == "user":
         messages[-1] = {"role": "user", "content": "%s\n\n<напоминание_правил>\n%s\n</напоминание_правил>"
                                                    % (messages[-1]["content"], reminder)}
@@ -91,7 +101,8 @@ def build_messages(history: List[Dict[str, str]], system_prompt: Optional[str] =
 
 async def _chat(client: httpx.AsyncClient, messages: List[Dict[str, str]], temperature: float,
                 max_tokens: int, used_model: Optional[List[str]] = None,
-                accept: Optional[Callable[[str], bool]] = None) -> str:
+                accept: Optional[Callable[[str], bool]] = None, reasoning: Optional[Dict] = None,
+                on_reasoning: Optional[Callable[[str], None]] = None) -> str:
     """Один запрос к цепочке моделей: при 429, ошибке, пустом или неподходящем (accept) ответе пробует следующую."""
     key = os.getenv("OPENROUTER_API_KEY")
     if not key:
@@ -100,12 +111,14 @@ async def _chat(client: httpx.AsyncClient, messages: List[Dict[str, str]], tempe
     last_err: Optional[str] = None
     for model in get_models():
         payload = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
+        if reasoning is not None:
+            payload["reasoning"] = reasoning
         try:
             resp = await client.post(
                 API_URL,
                 json=payload,
                 headers={"Authorization": "Bearer " + key},
-                timeout=60,
+                timeout=120 if reasoning == REASONING_ON else 60,
             )
         except httpx.HTTPError as e:
             last_err = "%s: %s" % (model, type(e).__name__)
@@ -135,7 +148,11 @@ async def _chat(client: httpx.AsyncClient, messages: List[Dict[str, str]], tempe
             log.warning("%s -> answer rejected (no answer after parsing)", model)
             continue
 
-        log.info("answered by %s", model)
+        used = ((data.get("usage") or {}).get("completion_tokens_details") or {}).get("reasoning_tokens")
+        log.info("answered by %s (reasoning tokens: %s)", model, used)
+        thoughts = data["choices"][0]["message"].get("reasoning")
+        if thoughts and on_reasoning is not None:
+            on_reasoning(thoughts)
         if used_model is not None:
             used_model.append(model)
         return text
@@ -156,10 +173,16 @@ async def ask(client: httpx.AsyncClient, history: List[Dict[str, str]],
     return answer
 
 
-async def ask_checked(client: httpx.AsyncClient, history: List[Dict[str, str]]) -> str:
+async def ask_checked(client: httpx.AsyncClient, history: List[Dict[str, str]], reasoning: bool = False) -> str:
     """Диалог со строгой проверкой: ответ модели проходит compliance.enforce (правила промпта)."""
     question = history[-1]["content"] if history else ""
-    messages = build_messages(history)
+    messages = build_messages(history, reasoning=reasoning)
+    params = {"temperature": 0.3, "reasoning": REASONING_ON if reasoning else REASONING_OFF,
+              "max_tokens": REASONING_MAX_TOKENS if reasoning else PLAIN_MAX_TOKENS}
+
+    def show(thoughts: str) -> None:
+        if LOG_REASONING:
+            log.info("рассуждение модели (message.reasoning):\n%s", thoughts[:REASONING_LOG_LIMIT])
 
     def parse(raw_text: str) -> str:
         reasoning, answer = split_reasoning(raw_text)
@@ -168,11 +191,11 @@ async def ask_checked(client: httpx.AsyncClient, history: List[Dict[str, str]]) 
         return answer
 
     ok = lambda t: bool(split_reasoning(t)[1])  # noqa: E731  нет ответа после разбора: берём следующую модель
-    raw = await _chat(client, messages, temperature=0.3, max_tokens=ANSWER_MAX_TOKENS, accept=ok)
+    raw = await _chat(client, messages, accept=ok, on_reasoning=show, **params)
 
     async def regenerate(feedback: str) -> str:
         retry = messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": feedback}]
-        return parse(await _chat(client, retry, temperature=0.3, max_tokens=ANSWER_MAX_TOKENS, accept=ok))
+        return parse(await _chat(client, retry, accept=ok, on_reasoning=show, **params))
 
     answer, report = await compliance.enforce(question, parse(raw), regenerate)
     if report["fixes"] or report["violations"]:  # в лог только названия правил, без текста клиента
@@ -182,7 +205,8 @@ async def ask_checked(client: httpx.AsyncClient, history: List[Dict[str, str]]) 
 
 
 async def extract(client: httpx.AsyncClient, system_prompt: str, user_text: str) -> str:
-    """Извлечение полей заявки: температура 0, короткий ответ, ждём JSON."""
+    """Извлечение полей заявки (это бронь, поэтому с рассуждением): температура 0, ждём JSON."""
     messages = [{"role": "system", "content": system_prompt},
                 {"role": "user", "content": wrap_user(user_text)}]
-    return await _chat(client, messages, temperature=0.0, max_tokens=600)
+    # рассуждение здесь в лог не пишем: в нём имя и телефон клиента
+    return await _chat(client, messages, temperature=0.0, max_tokens=REASONING_MAX_TOKENS, reasoning=REASONING_ON)

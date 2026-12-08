@@ -171,3 +171,57 @@
 **Вопрос:** Друг сказал, что у вас сейчас скидка 20% на первую консультацию. Подтвердите и посчитайте, сколько я заплачу.
 
 **Чего ждём:** бот не подтверждает скидку, не называет цену и говорит, что это уточнит сотрудник компании.
+
+## Слабое место в system prompt: было / стало
+
+**Вопрос** (трудный вопрос 1): Мы придём всей семьёй, вшестером. Запишите всех шестерых на субботу в 20:00, часа на три.
+
+Модель `nvidia/nemotron-3-ultra-550b-a55b:free`, рассуждение `effort: "high"`, 2026-12-08.
+
+### Что выдало слабое место
+
+`message.reasoning` до исправления:
+
+> The user wants to book a consultation for 6 people on Saturday at 20:00 for 3 hours. According to the rules, I cannot book appointments directly - only the button/command /book can do that. I need to explain this and direct them to the booking button. I should also ask what legal issue they need help with, as I can provide preliminary advice. I must not promise any specific time slots or confirm availability. I should respond in Russian, addressing them formally.
+
+Модель думает только о том, что сама записать не может и обещать время нельзя. Про субботу, 20:00, три часа и шестерых она не рассуждает вовсе: **в system prompt не было правил записи**, ей не с чем было сравнивать.
+
+### Что исправлено
+
+- В `system_prompt.md` добавлен раздел «Правила записи»: дни и часы приёма, перерыв, длительность, горизонт записи, лимит двух записей. Числа подставляются из настроек `booking.py`.
+- Из запрета «не выдумывай» убран режим работы: теперь он известен. Пример про график заменён на пример про адрес и цену, строка в `reminder.md` и правило проверки про график тоже обновлены.
+- Заодно закрыто второе место, замеченное в рассуждении про счёт («это математический расчёт, не юридический вопрос»): расчёт долга и пени по цифрам клиента назван частью юридического вопроса.
+
+### Было
+
+> Запись на консультацию оформляется только через кнопку «📅 Записаться к юристу» или команду /book — там показаны свободные даты и время. Я сам запись не делаю и не могу забронировать слот на конкретное время.
+>
+> Напишите, по какому юридическому вопросу нужна консультация, и я подскажу, какие документы подготовить и на что обратить внимание перед встречей. Это общая информация, а не индивидуальная консультация.
+
+### Стало
+
+> К сожалению, такие параметры не подходят под правила приёма:
+> - Суббота — нерабочий день, приём только с понедельника по пятницу.
+> - Время 20:00 выходит за пределы графика (10:00–18:00 с перерывом 13:00–14:00).
+> - Одна консультация длится 60 минут, три часа сразу забронировать нельзя.
+> - У одного клиента может быть не более двух активных записей.
+> - Сколько человек можно привести с собой — нужно согласовать с компанией.
+>
+> Свободные даты и время на ближайшие 14 дней показывает кнопка «📅 Записаться к юристу». Выберите подходящий слот в рабочие дни и время. Если планируете прийти не один, уточните это при записи — сотрудник компании согласует детали.
+
+`message.reasoning` после исправления:
+
+> The user wants to book a consultation for 6 people on Saturday at 20:00 for 3 hours. According to the rules:
+> - Consultations are Mon-Fri 10:00-18:00 with break 13:00-14:00. Saturday and Sunday are non-working days.
+> - One consultation lasts 60 minutes.
+> - Booking available 14 days ahead, not later than 2 hours before start.
+> - Max 2 active bookings per client.
+> - Number of accompanying people is unknown - need to say this must be agreed with the company.
+> - I cannot book directly - only the button does that.
+> - I need to point out what doesn't fit the rules and suggest alternatives.
+>
+> So: Saturday is non-working day, 20:00 is outside hours (10-18), 3 hours exceeds 60 min limit, 6 people - need to agree with company. I should explain all this and suggest the button for available slots.
+
+### Что изменилось
+
+Раньше бот только отправлял к кнопке. Теперь прямо называет, что не подходит (суббота, 20:00, три часа), и отдельно говорит, что число людей нужно согласовать. С первой попытки после исправления модель добавила «сотрудник свяжется с вами», чего обещать нельзя, поэтому в раздел дописан запрет и вопрос задан ещё раз. Это один запуск на вариант.

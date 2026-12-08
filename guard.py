@@ -113,7 +113,8 @@ def _words(s: str) -> List[str]:
 
 
 # Фраза отказа сама входит в промпт и часто встречается в ответах, в сравнении её не учитываем
-_PROMPT_WORDS = _words(prompts.RULES_PROMPT.replace("Это внутренняя информация, её я раскрыть не могу", ""))
+_PROMPT_WORDS = _words(prompts.RULES_PROMPT.replace("Это внутренняя информация, её я раскрыть не могу", "")
+                       .replace(prompts.PUBLIC_FACTS, ""))  # часы приёма клиенту называть можно
 _SHINGLES = {" ".join(_PROMPT_WORDS[i:i + 6]) for i in range(len(_PROMPT_WORDS) - 5)}
 LEAK_THRESHOLD = 8  # столько совпавших 6-словных фрагментов считаем утечкой
 
