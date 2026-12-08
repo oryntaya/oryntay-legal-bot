@@ -16,7 +16,6 @@ API_URL = "https://openrouter.ai/api/v1/chat/completions"
 # Порядок = приоритет. Можно переопределить: OPENROUTER_MODELS=a:free,b:free
 DEFAULT_MODELS = [
     "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "baidu/ernie-5.5-flash-preview:free",
     "google/gemma-4-31b-it:free",
 ]
 
