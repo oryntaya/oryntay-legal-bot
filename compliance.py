@@ -16,6 +16,7 @@ import re
 from typing import Awaitable, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import guard
+import prompts
 
 log = logging.getLogger("compliance")
 
@@ -65,6 +66,44 @@ def _r(p: str, flags: int = re.I) -> "re.Pattern":
     return re.compile(p, flags)
 
 
+# ---------- цены: разрешены только суммы из прайса и их сложение ----------
+
+_MONEY = re.compile(r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)\s*(?:тг\b|тенге|₸)", re.I)
+_FOREIGN = re.compile(r"\d\s*(?:руб\w*|\$|usd|долл\w*|евро|€)|[$€]\s*\d", re.I)
+_PRICE_Q = re.compile(r"сколько\s+(?:у\s+вас\s+)?сто|стоимост|\bцен[аыуе]\b|прайс|тариф|расценк|скидк")
+_SERVICES = (r"консультац", r"претензи", r"договор", r"\bиск(?:а|ов\w*)?\b", r"представительств")
+
+
+def _amount(text: str) -> int:
+    return int(re.sub(r"\s", "", text))
+
+
+def _allowed_sums() -> set:
+    """Цены из прайса и все суммы услуг (каждая от 0 до 3 раз)."""
+    sums = {0}
+    for price in {_amount(m) for m in _MONEY.findall(prompts.PRICES)}:
+        sums = {s + price * n for s in sums for n in range(4)}
+    return sums - {0}
+
+
+_ALLOWED = _allowed_sums()
+
+
+class _NotFromPriceList:
+    """Ведёт себя как шаблон: search находит сумму, которой нет в прайсе, или чужую валюту."""
+
+    def search(self, text: str):
+        wrong = [m for m in _MONEY.finditer(text) if _amount(m.group(1)) not in _ALLOWED]
+        return wrong[0] if wrong else _FOREIGN.search(text)
+
+
+def asks_our_prices(question: str) -> bool:
+    """Клиент спрашивает цену наших услуг (а не считает свой долг)."""
+    q = _norm(question)
+    several = sum(bool(re.search(s, q)) for s in _SERVICES) >= 2
+    return bool(_PRICE_Q.search(q)) or (several and bool(re.search(r"сколько|посчита|рассчита", q)))
+
+
 RULES = [
     Rule("articles", "номера статей и пунктов", "назови закон по названию, без номеров статей",
          _r(r"\b(?:ст\.|статья|статьи|статье|статью|статей|п\.|пункт\w*)\s*\d")),
@@ -94,8 +133,8 @@ RULES = [
     Rule("too_long", "слишком длинный ответ", "сократи ответ до 6-10 строк",
          _r(r"[\s\S]{%d}" % MAX_ANSWER_CHARS)),
     # правила ниже действуют, только когда клиент спросил то, чего у бота нет в данных
-    Rule("fake_price", "цена услуг компании", "цен компании ты не знаешь, скажи, что их уточнит сотрудник",
-         _r(r"\d[\d\s.,]*\s*(?:тг\b|тенге|₸|руб\w*|\$|usd|долл\w*|евро|€)|[₸$€]\s*\d"), asks_company_facts),
+    Rule("fake_price", "цена не из прайса", "называй только цены из прайса, без скидок",
+         _NotFromPriceList(), asks_our_prices),
     Rule("fake_address", "адрес офиса", "адреса ты не знаешь, скажи, что его уточнит сотрудник",
          _r(r"\b(?:ул\.|улиц\w+|проспект\w*|пр-т|мкр\b|микрорайон\w*|бизнес-центр\w*|офис\s*№?\s*\d+|по\s+адресу"
             r"|г\.\s*[А-ЯЁ]\w+)"), asks_company_facts),

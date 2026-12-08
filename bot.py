@@ -44,10 +44,12 @@ ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split("
 BTN_BOOK = "📅 Записаться к юристу"
 BTN_MY = "📋 Моя запись"
 BTN_RESET = "🔄 Новый вопрос"
+BTN_PRICES = "💰 Цены"
 BTN_CANCEL = "Отмена"
 
 MAIN_KB = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text=BTN_BOOK)], [KeyboardButton(text=BTN_MY), KeyboardButton(text=BTN_RESET)]],
+    keyboard=[[KeyboardButton(text=BTN_BOOK), KeyboardButton(text=BTN_PRICES)],
+              [KeyboardButton(text=BTN_MY), KeyboardButton(text=BTN_RESET)]],
     resize_keyboard=True,
 )
 BOOK_INLINE = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=BTN_BOOK, callback_data="book")]])
@@ -124,6 +126,14 @@ async def on_start(message: Message, state: FSMContext):
         "«Запишите меня завтра в 15:00, я Алия, телефон 8 701 123 45 67»." % BTN_BOOK,
         reply_markup=MAIN_KB,
     )
+
+
+@dp.message(Command("prices"))
+@dp.message(F.text == BTN_PRICES)
+async def on_prices(message: Message):
+    # прайс отдаёт код, а не модель: без ошибок и без расхода квоты
+    await message.answer(prompts.PRICES + "\n\n«От» — минимальная сумма, точную назовут после разбора дела.",
+                         reply_markup=BOOK_INLINE)
 
 
 @dp.message(Command("myid"))

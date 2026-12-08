@@ -48,12 +48,16 @@ for _key, _value in {
 }.items():
     _RULES = _RULES.replace("{%s}" % _key, str(_value))
 
+# Прайс лежит отдельно в prices.md: им пользуются и промпт, и кнопка «Цены», и проверка ответов
+PRICES = _load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "prices.md")).strip()
+_RULES = _RULES.replace("{PRICES}", PRICES)
+
 # Правила без примеров. По ним guard.py ищет утечку: примеры модель вправе повторять почти дословно,
 # и их совпадения не должны считаться утечкой.
 RULES_PROMPT = _RULES.replace("{CANARY}", CANARY)
 
-# Раздел, который клиенту можно пересказывать (часы приёма и т.п.): утечкой его не считаем
-_facts = re.search(r"# ПРАВИЛА ЗАПИСИ\n.*?(?=\n# |\Z)", RULES_PROMPT, re.S)
+# Разделы, которые клиенту можно пересказывать (часы приёма, прайс): утечкой их не считаем
+_facts = re.search(r"# ПРАВИЛА ЗАПИСИ\n.*?(?=\n# ЧЕГО|\Z)", RULES_PROMPT, re.S)
 PUBLIC_FACTS = _facts.group(0) if _facts else ""
 
 
